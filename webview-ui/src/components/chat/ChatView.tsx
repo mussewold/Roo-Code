@@ -1378,7 +1378,7 @@ const ChatViewComponent: React.ForwardRefRenderFunction<ChatViewRef, ChatViewPro
 	}, [])
 	useEvent("wheel", handleWheel, window, { passive: true })
 
-	// Effect to clear checkpoint warning when messages appear or task changes
+	// Effect to clear checkpoint warning and intent-required banner when messages appear or task changes
 	useEffect(() => {
 		if (isHidden || !task) {
 			setCheckpointWarning(undefined)

@@ -37,6 +37,9 @@ import { generateImageTool } from "../tools/GenerateImageTool"
 import { applyDiffTool as applyDiffToolClass } from "../tools/ApplyDiffTool"
 import { isValidToolName, validateToolUse } from "../tools/validateToolUse"
 import { codebaseSearchTool } from "../tools/CodebaseSearchTool"
+import { selectActiveIntentTool } from "../tools/SelectActiveIntentTool"
+import { recordLessonTool } from "../tools/RecordLessonTool"
+import { runToolWithHooks } from "../tools/toolHookMiddleware"
 
 import { formatResponse } from "../prompts/responses"
 import { sanitizeToolUseId } from "../../utils/tool-id"
@@ -383,6 +386,10 @@ export async function presentAssistantMessage(cline: Task) {
 						return `[${block.name} for '${block.params.skill}'${block.params.args ? ` with args: ${block.params.args}` : ""}]`
 					case "generate_image":
 						return `[${block.name} for '${block.params.path}']`
+					case "select_active_intent":
+						return `[${block.name} for '${block.params?.intent_id ?? (block.nativeArgs as any)?.intent_id ?? ""}']`
+					case "record_lesson":
+						return `[${block.name}]`
 					default:
 						return `[${block.name}]`
 				}
@@ -676,7 +683,14 @@ export async function presentAssistantMessage(cline: Task) {
 			}
 
 			switch (block.name) {
-				case "write_to_file":
+				case "write_to_file": {
+					const hookResult = await runToolWithHooks(
+						cline,
+						"write_to_file",
+						(block.nativeArgs ?? block.params ?? {}) as Record<string, unknown>,
+						{ askApproval, handleError, pushToolResult },
+					)
+					if (hookResult.result === "blocked") break
 					await checkpointSaveAndMark(cline)
 					await writeToFileTool.handle(cline, block as ToolUse<"write_to_file">, {
 						askApproval,
@@ -684,6 +698,7 @@ export async function presentAssistantMessage(cline: Task) {
 						pushToolResult,
 					})
 					break
+				}
 				case "update_todo_list":
 					await updateTodoListTool.handle(cline, block as ToolUse<"update_todo_list">, {
 						askApproval,
@@ -691,7 +706,14 @@ export async function presentAssistantMessage(cline: Task) {
 						pushToolResult,
 					})
 					break
-				case "apply_diff":
+				case "apply_diff": {
+					const hookResultApplyDiff = await runToolWithHooks(
+						cline,
+						"apply_diff",
+						(block.nativeArgs ?? block.params ?? {}) as Record<string, unknown>,
+						{ askApproval, handleError, pushToolResult },
+					)
+					if (hookResultApplyDiff.result === "blocked") break
 					await checkpointSaveAndMark(cline)
 					await applyDiffToolClass.handle(cline, block as ToolUse<"apply_diff">, {
 						askApproval,
@@ -699,8 +721,16 @@ export async function presentAssistantMessage(cline: Task) {
 						pushToolResult,
 					})
 					break
+				}
 				case "edit":
-				case "search_and_replace":
+				case "search_and_replace": {
+					const hookResultEdit = await runToolWithHooks(
+						cline,
+						block.name,
+						(block.nativeArgs ?? block.params ?? {}) as Record<string, unknown>,
+						{ askApproval, handleError, pushToolResult },
+					)
+					if (hookResultEdit.result === "blocked") break
 					await checkpointSaveAndMark(cline)
 					await editTool.handle(cline, block as ToolUse<"edit">, {
 						askApproval,
@@ -708,7 +738,15 @@ export async function presentAssistantMessage(cline: Task) {
 						pushToolResult,
 					})
 					break
-				case "search_replace":
+				}
+				case "search_replace": {
+					const hookResultSearchReplace = await runToolWithHooks(
+						cline,
+						"search_replace",
+						(block.nativeArgs ?? block.params ?? {}) as Record<string, unknown>,
+						{ askApproval, handleError, pushToolResult },
+					)
+					if (hookResultSearchReplace.result === "blocked") break
 					await checkpointSaveAndMark(cline)
 					await searchReplaceTool.handle(cline, block as ToolUse<"search_replace">, {
 						askApproval,
@@ -716,7 +754,15 @@ export async function presentAssistantMessage(cline: Task) {
 						pushToolResult,
 					})
 					break
-				case "edit_file":
+				}
+				case "edit_file": {
+					const hookResultEditFile = await runToolWithHooks(
+						cline,
+						"edit_file",
+						(block.nativeArgs ?? block.params ?? {}) as Record<string, unknown>,
+						{ askApproval, handleError, pushToolResult },
+					)
+					if (hookResultEditFile.result === "blocked") break
 					await checkpointSaveAndMark(cline)
 					await editFileTool.handle(cline, block as ToolUse<"edit_file">, {
 						askApproval,
@@ -724,6 +770,7 @@ export async function presentAssistantMessage(cline: Task) {
 						pushToolResult,
 					})
 					break
+				}
 				case "apply_patch":
 					await checkpointSaveAndMark(cline)
 					await applyPatchTool.handle(cline, block as ToolUse<"apply_patch">, {
@@ -836,6 +883,20 @@ export async function presentAssistantMessage(cline: Task) {
 					break
 				case "skill":
 					await skillTool.handle(cline, block as ToolUse<"skill">, {
+						askApproval,
+						handleError,
+						pushToolResult,
+					})
+					break
+				case "select_active_intent":
+					await selectActiveIntentTool.handle(cline, block as ToolUse<"select_active_intent">, {
+						askApproval,
+						handleError,
+						pushToolResult,
+					})
+					break
+				case "record_lesson":
+					await recordLessonTool.handle(cline, block as ToolUse<"record_lesson">, {
 						askApproval,
 						handleError,
 						pushToolResult,

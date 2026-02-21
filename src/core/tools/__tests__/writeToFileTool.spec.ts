@@ -85,6 +85,11 @@ vi.mock("../../ignore/RooIgnoreController", () => ({
 	},
 }))
 
+vi.mock("../agentTraceLedger", () => ({
+	appendAgentTrace: vi.fn().mockResolvedValue(undefined),
+	getReqId: vi.fn().mockReturnValue("task-1.abc123"),
+}))
+
 describe("writeToFileTool", () => {
 	// Test data
 	const testFilePath = "test/file.txt"
@@ -121,6 +126,9 @@ describe("writeToFileTool", () => {
 		mockedStripLineNumbers.mockImplementation((content) => content)
 
 		mockCline.cwd = "/"
+		mockCline.taskId = "task-1"
+		mockCline.instanceId = "abc123"
+		mockCline.currentIntentId = "INT-001"
 		mockCline.consecutiveMistakeCount = 0
 		mockCline.didEditFile = false
 		mockCline.diffStrategy = undefined
@@ -218,6 +226,8 @@ describe("writeToFileTool", () => {
 			nativeArgs: {
 				path: (params.path ?? testFilePath) as any,
 				content: (params.content ?? testContent) as any,
+				intent_id: (params as any).intent_id ?? "INT-001",
+				mutation_class: (params as any).mutation_class ?? "INTENT_EVOLUTION",
 			},
 			partial: isPartial,
 		}
