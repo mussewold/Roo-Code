@@ -1,3 +1,4 @@
+import * as fs from "fs/promises"
 import * as path from "path"
 
 import type { Task } from "../task/Task"
@@ -5,6 +6,7 @@ import type { ToolCallbacks } from "./BaseTool"
 import { classifyTool } from "./commandClassification"
 import { pathMatchesOwnedScope } from "./intentScope"
 import { isIntentExcluded } from "../intent/intentIgnore"
+import { sha256Content } from "../../utils/contentHash"
 
 /** Standardized JSON tool-error for autonomous recovery (LLM self-correction). */
 export function formatToolErrorJson(code: string, message: string): string {
@@ -37,10 +39,35 @@ export async function runToolWithHooks(
 	const { pushToolResult } = callbacks
 	const intentId = task.currentIntentId
 
-	// Scope enforcement: file-editing tools must target owned_scope of active intent
+	// Optimistic locking: if agent read the file earlier, verify it hasn't been modified (stale file)
 	const pathParam = WRITE_TOOLS_PATH_PARAM[toolName]
 	if (pathParam) {
 		const filePath = (params[pathParam] as string)?.trim()
+		if (filePath) {
+			const absolutePath = path.resolve(task.cwd, filePath)
+			try {
+				const exists = await fs
+					.access(absolutePath)
+					.then(() => true)
+					.catch(() => false)
+				if (exists) {
+					const storedHash = task.readHashesByPath.get(absolutePath)
+					if (storedHash) {
+						const currentContent = await fs.readFile(absolutePath, "utf8")
+						const currentHash = sha256Content(currentContent)
+						if (currentHash !== storedHash) {
+							const message = `Stale File: ${filePath} was modified by another agent or human. Re-read the file before editing.`
+							pushToolResult(formatToolErrorJson("STALE_FILE", message))
+							return { result: "blocked", message }
+						}
+					}
+				}
+			} catch {
+				// If we can't read (e.g. permissions), allow the tool to run; it will fail with its own error
+			}
+		}
+
+		// Scope enforcement: file-editing tools must target owned_scope of active intent
 		if (intentId && filePath) {
 			const excluded = await isIntentExcluded(task.cwd, intentId, "write")
 			if (!excluded) {

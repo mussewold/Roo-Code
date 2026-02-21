@@ -82,6 +82,7 @@ export const toolParamNames = [
 	"line_ranges",
 	"intent_id", // write_to_file: active intent for trace ledger
 	"mutation_class", // write_to_file: AST_REFACTOR | INTENT_EVOLUTION
+	"lesson", // record_lesson: lesson learned from failed verification
 ] as const
 
 export type ToolParamName = (typeof toolParamNames)[number]
@@ -123,6 +124,7 @@ export type NativeToolArgs = {
 		mutation_class: "AST_REFACTOR" | "INTENT_EVOLUTION"
 	}
 	select_active_intent: { intent_id: string }
+	record_lesson: { lesson: string }
 	// Add more tools as they are migrated to native protocol
 }
 
@@ -297,6 +299,7 @@ export const TOOL_DISPLAY_NAMES: Record<ToolName, string> = {
 	skill: "load skill",
 	generate_image: "generate images",
 	select_active_intent: "select active intent",
+	record_lesson: "record lesson",
 	custom_tool: "use custom tools",
 } as const
 
@@ -325,6 +328,7 @@ export const TOOL_GROUPS: Record<ToolGroup, ToolGroupConfig> = {
 export const ALWAYS_AVAILABLE_TOOLS: ToolName[] = [
 	"ask_followup_question",
 	"attempt_completion",
+	"record_lesson",
 	"switch_mode",
 	"new_task",
 	"update_todo_list",

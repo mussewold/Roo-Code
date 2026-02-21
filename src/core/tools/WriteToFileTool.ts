@@ -55,7 +55,7 @@ export class WriteToFileTool extends BaseTool<"write_to_file"> {
 		if (!intentId) {
 			task.consecutiveMistakeCount++
 			task.recordToolError("write_to_file")
-			await task.say("tool_error", "write_to_file requires intent_id. Call select_active_intent first.")
+			await task.say("error", "write_to_file requires intent_id. Call select_active_intent first.")
 			pushToolResult("write_to_file requires intent_id. Call select_active_intent first.")
 			await task.diffViewProvider.reset()
 			return

@@ -34,6 +34,7 @@ import {
 	ImageMemoryTracker,
 } from "./helpers/imageHelpers"
 import { BaseTool, ToolCallbacks } from "./BaseTool"
+import { sha256Content } from "../../utils/contentHash"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -216,6 +217,7 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 					// (they become U+FFFD replacement characters instead of throwing)
 					const buffer = await fs.readFile(fullPath)
 					const fileContent = buffer.toString("utf-8")
+					task.recordReadHash(fullPath, sha256Content(fileContent))
 					const result = this.processTextFile(fileContent, entry)
 
 					await task.fileContextTracker.trackFileContext(relPath, "read_tool" as RecordSource)
@@ -389,6 +391,7 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 		if (supportedBinaryFormats && supportedBinaryFormats.includes(fileExtension)) {
 			try {
 				const content = await extractTextFromFile(fullPath)
+				task.recordReadHash(fullPath, sha256Content(content))
 				const numberedContent = addLineNumbers(content)
 				const lineCount = content.split("\n").length
 
@@ -768,6 +771,7 @@ export class ReadFileTool extends BaseTool<"read_file"> {
 
 				// Read text file
 				const rawContent = await fs.readFile(fullPath, "utf8")
+				task.recordReadHash(fullPath, sha256Content(rawContent))
 
 				// Handle line ranges if specified
 				let content: string

@@ -425,6 +425,17 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 	/** Set when select_active_intent succeeds; used by hook middleware for scope enforcement. */
 	public currentIntentId: string | null = null
 
+	/**
+	 * Optimistic locking: path -> SHA-256 of file content when last read via read_file.
+	 * Used to detect stale files before write (parallel agent or human modified the file).
+	 */
+	public readonly readHashesByPath = new Map<string, string>()
+
+	/** Records the content hash when read_file successfully reads a file. */
+	recordReadHash(absolutePath: string, hash: string): void {
+		this.readHashesByPath.set(absolutePath, hash)
+	}
+
 	constructor({
 		provider,
 		apiConfiguration,
@@ -4293,7 +4304,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 			const gatekeeperText =
 				"You must cite a valid active Intent ID. Your first action MUST be to call select_active_intent with a valid ID from .orchestration/active_intents.yaml."
 
-			// Bootstrap: restrict tools to ONLY select_active_intent so the model must call it first.
+			// Bootstrap: restrict tools to ONLY select_active_intent and force the model to call it (no text-only reply).
 			if (!hasAnyAssistantMessage) {
 				finalSystemPrompt = systemPrompt + "\n\n" + gatekeeperText
 				const intentOnlyTools = allTools.filter(
@@ -4304,17 +4315,12 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 						...metadata,
 						tools: intentOnlyTools,
 						allowedFunctionNames: ["select_active_intent"],
+						tool_choice: { type: "function", function: { name: "select_active_intent" } },
 					}
 				}
 			} else {
-				// Hard gate: model already responded but did not call select_active_intent
-				void vscode.window.showWarningMessage(
-					"Intent required: Select an active intent first (select_active_intent from .orchestration/active_intents.yaml).",
-				)
-				await this.providerRef.deref()?.postMessageToWebview({
-					type: "intentRequired",
-					text: gatekeeperText,
-				})
+				// Hard gate: model already responded but did not call select_active_intent — show popup only
+				void vscode.window.showWarningMessage(gatekeeperText)
 				yield { type: "text" as const, text: gatekeeperText }
 				yield { type: "usage" as const, inputTokens: 0, outputTokens: 0 }
 				return
