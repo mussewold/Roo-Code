@@ -421,7 +421,9 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 
 	// MessageManager for high-level message operations (lazy initialized)
 	private _messageManager?: MessageManager
-	private intentLoader: IntentLoader
+	public intentLoader: IntentLoader
+	/** Set when select_active_intent succeeds; used by hook middleware for scope enforcement. */
+	public currentIntentId: string | null = null
 
 	constructor({
 		provider,
@@ -444,7 +446,6 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		initialStatus,
 	}: TaskOptions) {
 		super()
-		this.intentLoader = new IntentLoader(this.cwd)
 
 		if (startTask && !task && !images && !historyItem) {
 			throw new Error("Either historyItem or task/images must be provided")
@@ -475,15 +476,16 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		}
 
 		// Normal use-case is usually retry similar history task with new workspace.
-		this.workspacePath = parentTask
-			? parentTask.workspacePath
-			: (workspacePath ?? getWorkspacePath(path.join(os.homedir(), "Desktop")))
+		const resolvedWorkspace =
+			parentTask?.workspacePath ?? workspacePath ?? getWorkspacePath(path.join(os.homedir(), "Desktop"))
+		this.workspacePath = resolvedWorkspace || path.join(os.homedir(), "Desktop")
 
 		this.instanceId = crypto.randomUUID().slice(0, 8)
 		this.taskNumber = -1
 
-		this.rooIgnoreController = new RooIgnoreController(this.cwd)
-		this.rooProtectedController = new RooProtectedController(this.cwd)
+		this.intentLoader = new IntentLoader(this.workspacePath)
+		this.rooIgnoreController = new RooIgnoreController(this.workspacePath)
+		this.rooProtectedController = new RooProtectedController(this.workspacePath)
 		this.fileContextTracker = new FileContextTracker(provider, this.taskId)
 
 		this.rooIgnoreController.initialize().catch((error) => {
@@ -497,7 +499,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		this.consecutiveMistakeLimit = consecutiveMistakeLimit ?? DEFAULT_CONSECUTIVE_MISTAKE_LIMIT
 		this.providerRef = new WeakRef(provider)
 		this.globalStoragePath = provider.context.globalStorageUri.fsPath
-		this.diffViewProvider = new DiffViewProvider(this.cwd, this)
+		this.diffViewProvider = new DiffViewProvider(this.workspacePath, this)
 		this.enableCheckpoints = enableCheckpoints
 		this.checkpointTimeout = checkpointTimeout
 		this.enableBridge = enableBridge
@@ -4277,10 +4279,45 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		const abortSignal = this.currentRequestAbortController.signal
 		// Reset the flag after using it
 		this.skipPrevResponseIdOnce = false
-		//TODO: Before extension sends prompt to LLM, intercept the payload here
+
+		// Context Loader (Pre-Hook) + Gatekeeper: require valid intent before sending to LLM
+		let finalSystemPrompt = systemPrompt
+		const activeIntentId = this.detectActiveIntentFromHistory(cleanConversationHistory)
+		const hasValidIntent = activeIntentId != null && (await this.intentLoader.isValidIntentId(activeIntentId))
+
+		if (!hasValidIntent) {
+			// Hard gate: block the request and show a message in VS Code and in the webview
+			const gatekeeperText =
+				"You must cite a valid active Intent ID. Your first action MUST be to call select_active_intent with a valid ID from .orchestration/active_intents.yaml."
+			void vscode.window.showWarningMessage(
+				"Intent required: Select an active intent first (select_active_intent from .orchestration/active_intents.yaml).",
+			)
+			await this.providerRef.deref()?.postMessageToWebview({
+				type: "intentRequired",
+				text: gatekeeperText,
+			})
+			yield { type: "text" as const, text: gatekeeperText }
+			yield { type: "usage" as const, inputTokens: 0, outputTokens: 0 }
+			return
+		} else if (activeIntentId) {
+			try {
+				const intentContext = await this.intentLoader.load(activeIntentId)
+				const relatedTraces = this.findRelatedAgentTraces(cleanConversationHistory, activeIntentId)
+				const consolidatedContext = this.buildConsolidatedIntentContext(
+					intentContext,
+					relatedTraces,
+					activeIntentId,
+				)
+				finalSystemPrompt = `${systemPrompt}\n\n${consolidatedContext}`
+			} catch (error) {
+				console.error(`[Task#${this.taskId}] Failed to load intent context:`, error)
+				// Continue with original system prompt if intent loading fails
+			}
+		}
+
 		// The provider accepts reasoning items alongside standard messages; cast to the expected parameter type.
 		const stream = this.api.createMessage(
-			systemPrompt,
+			finalSystemPrompt,
 			cleanConversationHistory as unknown as Anthropic.Messages.MessageParam[],
 			metadata,
 		)
@@ -4451,6 +4488,155 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 
 	public async checkpointSave(force: boolean = false, suppressMessage: boolean = false) {
 		return checkpointSave(this, force, suppressMessage)
+	}
+
+	// Context Loader (Pre-Hook) Helper Methods
+
+	/**
+	 * Detects the active intent ID from conversation history by searching for select_active_intent tool calls.
+	 * Returns the most recent intent_id found, or null if none exists.
+	 */
+	private detectActiveIntentFromHistory(
+		messages: Array<
+			| Anthropic.Messages.MessageParam
+			| { type: "reasoning"; encrypted_content: string; id?: string; summary?: any[] }
+		>,
+	): string | null {
+		// Search backwards through messages for tool_use with name "select_active_intent"
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const msg = messages[i]
+
+			// Skip reasoning items
+			if ("type" in msg && msg.type === "reasoning") {
+				continue
+			}
+			// Type guard: ensure msg is MessageParam
+			if (!("role" in msg)) {
+				continue
+			}
+
+			// Only process assistant messages
+			if (msg.role !== "assistant") {
+				continue
+			}
+
+			// Handle content as array or string
+			const content = msg.content
+			if (!content) {
+				continue
+			}
+
+			const contentBlocks = Array.isArray(content) ? content : [{ type: "text", text: content }]
+
+			// Search for select_active_intent tool_use blocks
+			for (const block of contentBlocks) {
+				if (block.type !== "tool_use") continue
+				const toolBlock = block as Anthropic.Messages.ToolUseBlockParam
+				if (toolBlock.name === "select_active_intent") {
+					const input = toolBlock.input as { intent_id?: string }
+					if (input?.intent_id) {
+						return input.intent_id
+					}
+				}
+			}
+		}
+
+		return null
+	}
+
+	/**
+	 * Finds related agent trace entries (messages/tool calls) that occurred after the active intent was selected.
+	 * These traces represent the agent's actions related to processing the intent.
+	 */
+	private findRelatedAgentTraces(
+		messages: Array<
+			| Anthropic.Messages.MessageParam
+			| { type: "reasoning"; encrypted_content: string; id?: string; summary?: any[] }
+		>,
+		intentId: string,
+	): Array<Anthropic.Messages.MessageParam> {
+		const traces: Array<Anthropic.Messages.MessageParam> = []
+		let intentFound = false
+
+		for (const msg of messages) {
+			// Skip reasoning items
+			if ("type" in msg && msg.type === "reasoning") {
+				continue
+			}
+			// Type guard: ensure msg is MessageParam
+			if (!("role" in msg)) {
+				continue
+			}
+
+			// Check if this message contains select_active_intent call
+			if (!intentFound && msg.role === "assistant") {
+				const content = msg.content
+				if (content) {
+					const contentBlocks = Array.isArray(content) ? content : [{ type: "text", text: content }]
+					const hasSelectIntent = contentBlocks.some(
+						(block) =>
+							block.type === "tool_use" && (block as { name?: string }).name === "select_active_intent",
+					)
+
+					if (hasSelectIntent) {
+						intentFound = true
+						// Include the message that contains select_active_intent
+						traces.push(msg)
+						continue
+					}
+				}
+			}
+
+			// Collect messages after intent was found
+			if (intentFound) {
+				// Include all subsequent messages (assistant tool calls, user responses, etc.)
+				traces.push(msg)
+			}
+		}
+
+		return traces
+	}
+
+	/**
+	 * Builds a consolidated intent context string that combines:
+	 * - Intent definition from active_intents.yaml
+	 * - Related agent trace entries (operations performed for this intent)
+	 */
+	private buildConsolidatedIntentContext(
+		intentContext: string,
+		relatedTraces: Array<Anthropic.Messages.MessageParam>,
+		intentId: string,
+	): string {
+		// Count tool calls in related traces
+		let toolCallCount = 0
+		for (const msg of relatedTraces) {
+			if (msg.role === "assistant" && Array.isArray(msg.content)) {
+				toolCallCount += msg.content.filter((block) => block.type === "tool_use").length
+			}
+		}
+
+		const traceSummary =
+			relatedTraces.length > 0
+				? `Found ${relatedTraces.length} related message(s) with ${toolCallCount} tool call(s) for intent ${intentId}`
+				: `No previous operations found for intent ${intentId}`
+
+		return `
+====
+ACTIVE INTENT CONTEXT
+====
+
+${intentContext}
+
+====
+RELATED AGENT TRACES
+====
+
+${traceSummary}
+
+====
+END INTENT CONTEXT
+====
+`.trim()
 	}
 
 	private buildCleanConversationHistory(

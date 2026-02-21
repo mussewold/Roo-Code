@@ -164,6 +164,7 @@ const ChatViewComponent: React.ForwardRefRenderFunction<ChatViewRef, ChatViewPro
 	const [checkpointWarning, setCheckpointWarning] = useState<
 		{ type: "WAIT_TIMEOUT" | "INIT_TIMEOUT"; timeout: number } | undefined
 	>(undefined)
+	const [intentRequiredMessage, setIntentRequiredMessage] = useState<string | null>(null)
 	const [isCondensing, setIsCondensing] = useState<boolean>(false)
 	const [showAnnouncementModal, setShowAnnouncementModal] = useState(false)
 	const everVisibleMessagesTsRef = useRef<LRUCache<number, boolean>>(
@@ -972,6 +973,9 @@ const ChatViewComponent: React.ForwardRefRenderFunction<ChatViewRef, ChatViewPro
 						setIsCondensing(false)
 					}
 					break
+				case "intentRequired":
+					setIntentRequiredMessage(message.text ?? "Select an active intent first.")
+					break
 				case "checkpointInitWarning":
 					setCheckpointWarning(message.checkpointWarning)
 					break
@@ -1003,6 +1007,7 @@ const ChatViewComponent: React.ForwardRefRenderFunction<ChatViewRef, ChatViewPro
 			handlePrimaryButtonClick,
 			handleSecondaryButtonClick,
 			setCheckpointWarning,
+			setIntentRequiredMessage,
 			playSound,
 		],
 	)
@@ -1378,10 +1383,11 @@ const ChatViewComponent: React.ForwardRefRenderFunction<ChatViewRef, ChatViewPro
 	}, [])
 	useEvent("wheel", handleWheel, window, { passive: true })
 
-	// Effect to clear checkpoint warning when messages appear or task changes
+	// Effect to clear checkpoint warning and intent-required banner when messages appear or task changes
 	useEffect(() => {
 		if (isHidden || !task) {
 			setCheckpointWarning(undefined)
+			setIntentRequiredMessage(null)
 		}
 	}, [modifiedMessages.length, isStreaming, isHidden, task])
 
@@ -1638,6 +1644,21 @@ const ChatViewComponent: React.ForwardRefRenderFunction<ChatViewRef, ChatViewPro
 					{checkpointWarning && (
 						<div className="px-3">
 							<CheckpointWarning warning={checkpointWarning} />
+						</div>
+					)}
+					{intentRequiredMessage && (
+						<div className="px-3">
+							<div className="flex items-center justify-between gap-2 p-3 my-3 bg-vscode-inputValidation-warningBackground border border-vscode-inputValidation-warningBorder rounded">
+								<span className="codicon codicon-warning mr-2 text-vscode-inputValidation-warningBorder flex-shrink-0" />
+								<span className="text-vscode-foreground text-sm flex-1">{intentRequiredMessage}</span>
+								<Button
+									variant="secondary"
+									size="sm"
+									onClick={() => setIntentRequiredMessage(null)}
+									className="flex-shrink-0">
+									Dismiss
+								</Button>
+							</div>
 						</div>
 					)}
 				</>

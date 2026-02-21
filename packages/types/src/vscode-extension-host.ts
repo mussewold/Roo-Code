@@ -71,6 +71,7 @@ export interface ExtensionMessage {
 		| "authenticatedUser"
 		| "condenseTaskContextStarted"
 		| "condenseTaskContextResponse"
+		| "intentRequired"
 		| "singleRouterModelFetchResponse"
 		| "rooCreditBalance"
 		| "indexingStatusUpdate"
