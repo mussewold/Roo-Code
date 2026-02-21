@@ -4284,21 +4284,41 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		let finalSystemPrompt = systemPrompt
 		const activeIntentId = this.detectActiveIntentFromHistory(cleanConversationHistory)
 		const hasValidIntent = activeIntentId != null && (await this.intentLoader.isValidIntentId(activeIntentId))
+		const hasAnyAssistantMessage = this.hasAnyAssistantMessage(cleanConversationHistory)
 
+		// When no valid intent: bootstrap allows first request through with only select_active_intent;
+		// hard-block if the model already responded but didn't call it.
+		let effectiveMetadata = metadata
 		if (!hasValidIntent) {
-			// Hard gate: block the request and show a message in VS Code and in the webview
 			const gatekeeperText =
 				"You must cite a valid active Intent ID. Your first action MUST be to call select_active_intent with a valid ID from .orchestration/active_intents.yaml."
-			void vscode.window.showWarningMessage(
-				"Intent required: Select an active intent first (select_active_intent from .orchestration/active_intents.yaml).",
-			)
-			await this.providerRef.deref()?.postMessageToWebview({
-				type: "intentRequired",
-				text: gatekeeperText,
-			})
-			yield { type: "text" as const, text: gatekeeperText }
-			yield { type: "usage" as const, inputTokens: 0, outputTokens: 0 }
-			return
+
+			// Bootstrap: restrict tools to ONLY select_active_intent so the model must call it first.
+			if (!hasAnyAssistantMessage) {
+				finalSystemPrompt = systemPrompt + "\n\n" + gatekeeperText
+				const intentOnlyTools = allTools.filter(
+					(t) => (t as { function?: { name?: string } }).function?.name === "select_active_intent",
+				)
+				if (intentOnlyTools.length > 0) {
+					effectiveMetadata = {
+						...metadata,
+						tools: intentOnlyTools,
+						allowedFunctionNames: ["select_active_intent"],
+					}
+				}
+			} else {
+				// Hard gate: model already responded but did not call select_active_intent
+				void vscode.window.showWarningMessage(
+					"Intent required: Select an active intent first (select_active_intent from .orchestration/active_intents.yaml).",
+				)
+				await this.providerRef.deref()?.postMessageToWebview({
+					type: "intentRequired",
+					text: gatekeeperText,
+				})
+				yield { type: "text" as const, text: gatekeeperText }
+				yield { type: "usage" as const, inputTokens: 0, outputTokens: 0 }
+				return
+			}
 		} else if (activeIntentId) {
 			try {
 				const intentContext = await this.intentLoader.load(activeIntentId)
@@ -4319,7 +4339,7 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 		const stream = this.api.createMessage(
 			finalSystemPrompt,
 			cleanConversationHistory as unknown as Anthropic.Messages.MessageParam[],
-			metadata,
+			effectiveMetadata,
 		)
 		const iterator = stream[Symbol.asyncIterator]()
 
@@ -4491,6 +4511,20 @@ export class Task extends EventEmitter<TaskEvents> implements TaskLike {
 	}
 
 	// Context Loader (Pre-Hook) Helper Methods
+
+	/**
+	 * Returns true if the conversation history contains at least one assistant message.
+	 * Used to bootstrap: when there is no assistant message yet, we allow the first request through
+	 * so the model can call select_active_intent; we only hard-block after the model has had a chance to respond.
+	 */
+	private hasAnyAssistantMessage(
+		messages: Array<
+			| Anthropic.Messages.MessageParam
+			| { type: "reasoning"; encrypted_content: string; id?: string; summary?: any[] }
+		>,
+	): boolean {
+		return messages.some((msg) => "role" in msg && msg.role === "assistant")
+	}
 
 	/**
 	 * Detects the active intent ID from conversation history by searching for select_active_intent tool calls.

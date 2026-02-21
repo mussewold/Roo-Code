@@ -17,12 +17,16 @@ import { convertNewFileToUnifiedDiff, computeDiffStats, sanitizeUnifiedDiff } fr
 import type { ToolUse } from "../../shared/tools"
 
 import { BaseTool, ToolCallbacks } from "./BaseTool"
+import type { MutationClass } from "./mutationClassification"
+import { normalizeMutationClass, inferMutationClass } from "./mutationClassification"
+import { appendAgentTrace, getReqId } from "./agentTraceLedger"
 
 interface WriteToFileParams {
 	path: string
 	content: string
+	intent_id?: string
+	mutation_class?: string
 }
-//TODO: Modify the WriteToFileTool
 export class WriteToFileTool extends BaseTool<"write_to_file"> {
 	readonly name = "write_to_file" as const
 
@@ -43,6 +47,16 @@ export class WriteToFileTool extends BaseTool<"write_to_file"> {
 			task.consecutiveMistakeCount++
 			task.recordToolError("write_to_file")
 			pushToolResult(await task.sayAndCreateMissingParamError("write_to_file", "content"))
+			await task.diffViewProvider.reset()
+			return
+		}
+
+		const intentId = (params.intent_id ?? task.currentIntentId)?.trim() || null
+		if (!intentId) {
+			task.consecutiveMistakeCount++
+			task.recordToolError("write_to_file")
+			await task.say("tool_error", "write_to_file requires intent_id. Call select_active_intent first.")
+			pushToolResult("write_to_file requires intent_id. Call select_active_intent first.")
 			await task.diffViewProvider.reset()
 			return
 		}
@@ -72,6 +86,9 @@ export class WriteToFileTool extends BaseTool<"write_to_file"> {
 		if (!fileExists) {
 			await createDirectoriesForFile(absolutePath)
 		}
+
+		const mutationClass: MutationClass =
+			normalizeMutationClass(params.mutation_class) ?? inferMutationClass({ fileDidNotExist: !fileExists })
 
 		if (newContent.startsWith("```")) {
 			newContent = newContent.split("\n").slice(1).join("\n")
@@ -178,6 +195,20 @@ export class WriteToFileTool extends BaseTool<"write_to_file"> {
 			const message = await task.diffViewProvider.pushToolWriteResult(task, task.cwd, !fileExists)
 
 			pushToolResult(message)
+
+			// Post-hook: append agent trace to .orchestration/agent_trace.jsonl (REQ-ID in related, content_hash in ranges)
+			try {
+				await appendAgentTrace({
+					cwd: task.cwd,
+					reqId: getReqId(task.taskId, task.instanceId),
+					intent_id: intentId,
+					mutation_class: mutationClass,
+					path: relPath,
+					content: newContent,
+				})
+			} catch (traceError) {
+				console.error("[WriteToFileTool] Failed to append agent trace:", traceError)
+			}
 
 			await task.diffViewProvider.reset()
 			this.resetPartialState()

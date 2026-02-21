@@ -18,11 +18,20 @@ export class IntentLoader {
 			owned_scope?: string[]
 		}>
 	}> {
-		const content = await fs.readFile(this.orchestrationPath, "utf8")
-		const data = yaml.load(content) as any
-		// Support intents, active_intents, or ative_intents (typo)
-		const list = data?.intents ?? data?.active_intents ?? data?.ative_intents
-		return { intents: Array.isArray(list) ? list : [] }
+		try {
+			const content = await fs.readFile(this.orchestrationPath, "utf8")
+			const data = yaml.load(content) as any
+			// Support intents, active_intents, or ative_intents (typo)
+			const list = data?.intents ?? data?.active_intents ?? data?.ative_intents
+			return { intents: Array.isArray(list) ? list : [] }
+		} catch (err: unknown) {
+			const code = (err as NodeJS.ErrnoException)?.code
+			if (code === "ENOENT") {
+				// File or .orchestration directory doesn't exist (e.g. workspace without orchestration setup)
+				return { intents: [] }
+			}
+			throw err
+		}
 	}
 
 	/** Returns full context (description, constraints, owned_scope) for pre-hook / display. */
